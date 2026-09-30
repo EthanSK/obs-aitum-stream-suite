@@ -15,6 +15,24 @@ change rather than replacing the upstream project with a source snapshot.
 
 ## Limits that matter
 
+The recovery-result fix covers both `screen_capture` and `sck_audio_capture`.
+OBS property-button callbacks return whether to refresh properties, not whether
+capture restarted successfully. Check the native button's enabled state after
+the callback: a failed retry stays enabled. Log it as `retry-failed`, not
+`restarted` or `not-restartable`. The isolated regression test compiles the
+actual enumeration function with controlled OBS/Qt stubs:
+
+```sh
+python3 tests/test-screen-capture-restart.py
+```
+
+It checks healthy/unrelated sources, failed retry reporting, audio-only recovery,
+property cleanup and balanced source ownership without touching the running OBS
+process. Inventory queries and restart callbacks run only
+after source enumeration releases OBS's source-list mutex, so blocking capture
+recovery does not hold that rendering lock. It does not
+replace a real display unplug/replug test.
+
 - Restart Screen Capture only uses an enabled native OBS restart action. It does not force recovery by repeatedly changing source settings.
 - Restart Camera Services affects macOS camera services, including cameras used by other apps, and requires administrator approval when invoked.
 - Restart OBS needs the separate OBScene app. It does not embed OBScene or replace its safety checks.

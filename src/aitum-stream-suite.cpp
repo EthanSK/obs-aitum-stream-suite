@@ -89,6 +89,7 @@ static QAction *aitumPPWorkspacesAction = nullptr;
 #ifdef __APPLE__
 struct MacOSScreenCaptureRestartResult {
 	size_t found = 0;
+	size_t attempted = 0;
 	size_t restarted = 0;
 };
 
@@ -102,31 +103,40 @@ static bool camera_services_restart_in_progress = false;
 static void restart_macos_screen_captures()
 {
 	MacOSScreenCaptureRestartResult result;
+	std::vector<OBSSourceAutoRelease> captures;
 	obs_enum_sources(
 		[](void *data, obs_source_t *source) {
-			auto result = static_cast<MacOSScreenCaptureRestartResult *>(data);
+			auto captures = static_cast<std::vector<OBSSourceAutoRelease> *>(data);
 			const char *source_id = obs_source_get_id(source);
-			if (!source_id || strcmp(source_id, "screen_capture") != 0) {
+			if (!source_id || (strcmp(source_id, "screen_capture") != 0 && strcmp(source_id, "sck_audio_capture") != 0)) {
 				return true;
 			}
 
-			result->found++;
-			auto properties = obs_source_properties(source);
-			auto restart = properties ? obs_properties_get(properties, "reactivate_capture") : nullptr;
-			const bool restarted = restart && obs_property_enabled(restart) &&
-					       obs_property_button_clicked(restart, source);
-			if (restarted) {
-				result->restarted++;
-			}
-			blog(restarted ? LOG_INFO : LOG_WARNING,
-			     "[Aitum++] Restart Screen Capture: source='%s' result=%s", obs_source_get_name(source),
-			     restarted ? "restarted" : "not-restartable");
-			if (properties) {
-				obs_properties_destroy(properties);
-			}
+			captures->emplace_back(obs_source_get_ref(source));
 			return true;
 		},
-		&result);
+		&captures);
+
+	for (const auto &source : captures) { // Enumeration holds OBS's source-list lock; inventory queries and recovery must run after it releases that rendering lock.
+		result.found++;
+		auto properties = obs_source_properties(source);
+		auto restart = properties ? obs_properties_get(properties, "reactivate_capture") : nullptr;
+		const bool canRestart = restart && obs_property_enabled(restart);
+		if (canRestart) {
+			result.attempted++;
+		}
+		const bool requested = canRestart && obs_property_button_clicked(restart, source);
+		const bool restarted = requested && !obs_property_enabled(restart); // The callback's bool requests a properties refresh; only the cleared failure state proves recovery.
+		if (restarted) {
+			result.restarted++;
+		}
+		blog(restarted ? LOG_INFO : LOG_WARNING,
+		     "[Aitum++] Restart Screen Capture: source='%s' result=%s", obs_source_get_name(source),
+		     restarted ? "restarted" : canRestart ? "retry-failed" : "not-restartable");
+		if (properties) {
+			obs_properties_destroy(properties);
+		}
+	}
 
 	auto main_window = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	if (!main_window || !main_window->statusBar()) {
@@ -135,7 +145,7 @@ static void restart_macos_screen_captures()
 	QString status;
 	if (result.found == 0) {
 		status = QString::fromUtf8(obs_module_text("RestartScreenCaptureNoneFound"));
-	} else if (result.restarted == 0) {
+	} else if (result.attempted == 0) {
 		// OBS only enables its native restart action after ScreenCaptureKit reports a failure; forcing a rebuild by toggling source settings previously caused unsafe overlapping recoveries. (Codex task: 019ff120-ea11-71a3-8b65-c55b45cac2fe)
 		status = QString::fromUtf8(obs_module_text("RestartScreenCaptureNoneRestartable"));
 	} else {

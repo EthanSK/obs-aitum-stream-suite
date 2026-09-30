@@ -28,7 +28,7 @@ Opening a workspace does not automatically start streaming or recording.
 
 | Control or fix | What it does |
 | --- | --- |
-| Restart Screen Capture | Calls OBS's native restart action for macOS Screen Capture sources that OBS has marked restartable. |
+| Restart Screen Capture | Calls OBS's native restart action for failed macOS screen and audio-only ScreenCaptureKit sources. Reports recovery only after OBS clears the failure state; healthy captures are left alone. Inventory queries and restarts run outside OBS's source-list rendering lock. |
 | Restart Camera Services | Requests administrator permission to restart macOS camera services, then reapplies the existing OBS camera-source settings after two seconds. It can run while outputs continue; camera frames may briefly disappear and other camera apps can be affected. |
 | Restart OBS | Hands the current profile, collection and scene to [OBScene](https://github.com/EthanSK/OBScene), which owns the restart and output-state checks. OBScene is a separate app. |
 | Reconnecting outputs | Keeps the output alive while its retry thread runs, avoiding a release/use-after-free crash during reconnection. |
