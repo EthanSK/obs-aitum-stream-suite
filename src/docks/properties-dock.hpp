@@ -7,11 +7,13 @@
 #include <QFrame>
 #include <QLabel>
 #include <obs-frontend-api.h>
+#include <atomic>
 
 class PropertiesDock : public QFrame {
 	Q_OBJECT
 private:
 	bool exiting = false;
+	std::atomic<bool> collectionChanging{false};
 	QLabel *sourceLabel = nullptr;
 	QLabel *sourceTypeLabel = nullptr;
 
@@ -51,4 +53,5 @@ public:
 	PropertiesDock(QWidget *parent = nullptr);
 	~PropertiesDock();
 	void Exiting() { exiting = true; }
+	void SetSceneCollectionChanging(bool changing);
 };

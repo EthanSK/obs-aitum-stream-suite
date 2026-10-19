@@ -2069,6 +2069,9 @@ static void frontend_event(enum obs_frontend_event event, void *private_data)
 			QMetaObject::invokeMethod(it, "MainSceneChanged", Qt::QueuedConnection);
 		}
 	} else if (event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED) {
+		if (properties_dock) {
+			properties_dock->SetSceneCollectionChanging(false);
+		}
 		if (finished_loading) {
 			log_same_sources();
 			struct obs_frontend_source_list transitions = {};
@@ -2094,6 +2097,9 @@ static void frontend_event(enum obs_frontend_event event, void *private_data)
 		}
 	} else if (event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING) {
 		scene_collection_changing = true;
+		if (properties_dock) {
+			properties_dock->SetSceneCollectionChanging(true);
+		}
 	} else if (event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP) {
 		for (auto i = canvas_clone_docks.size(); i > 0; i--) {
 			auto it = canvas_clone_docks.begin();

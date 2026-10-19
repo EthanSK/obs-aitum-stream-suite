@@ -4,6 +4,8 @@
 #include <obs.h>
 #include <obs-module.h>
 #include <QCheckBox>
+#include <QCoreApplication>
+#include <QEvent>
 #include <QColorDialog>
 #include <QDesktopServices>
 #include <QGroupBox>
@@ -91,6 +93,25 @@ PropertiesDock::~PropertiesDock()
 	signal_handler_disconnect(sh, "canvas_create", canvas_create, this);
 }
 
+void PropertiesDock::SetSceneCollectionChanging(bool changing)
+{
+	collectionChanging.store(changing);
+	if (!changing)
+		return;
+	// Old queued UI notifications own scene items; cancel them and clear the persistent docks before OBS checks source cleanup. (Codex task: 01a01b14-9ef1-7082-99e7-1885d5d90235)
+	QCoreApplication::removePostedEvents(this, QEvent::MetaCall);
+	if (transform_dock) {
+		QCoreApplication::removePostedEvents(transform_dock, QEvent::MetaCall);
+		QMetaObject::invokeMethod(transform_dock, "setItem", Qt::DirectConnection, Q_ARG(OBSSceneItem, OBSSceneItem(nullptr)));
+	}
+	SourceChanged(nullptr);
+	if (filters_dock) {
+		QCoreApplication::removePostedEvents(filters_dock, QEvent::MetaCall);
+		QMetaObject::invokeMethod(filters_dock, "SourceChanged", Qt::DirectConnection, Q_ARG(OBSSource, OBSSource(nullptr)));
+	}
+	blog(LOG_INFO, "[Aitum++] Scene collection: released old dock selections and queued item notifications");
+}
+
 void PropertiesDock::canvas_create(void *param, calldata_t *cd)
 {
 	auto this_ = static_cast<PropertiesDock *>(param);
@@ -101,6 +122,8 @@ void PropertiesDock::canvas_create(void *param, calldata_t *cd)
 void PropertiesDock::canvas_channel_change(void *param, calldata_t *cd)
 {
 	auto this_ = static_cast<PropertiesDock *>(param);
+	if (this_->collectionChanging.load())
+		return;
 
 	//auto canvas = (obs_canvas_t *)calldata_ptr(cd, "canvas");
 	auto channel = calldata_int(cd, "channel");
@@ -124,6 +147,8 @@ void PropertiesDock::canvas_channel_change(void *param, calldata_t *cd)
 void PropertiesDock::scene_item_select(void *param, calldata_t *cd)
 {
 	auto this_ = static_cast<PropertiesDock *>(param);
+	if (this_->collectionChanging.load())
+		return;
 	auto item = (obs_sceneitem_t *)calldata_ptr(cd, "item");
 	QMetaObject::invokeMethod(this_, "SourceChanged", Qt::QueuedConnection,
 				  Q_ARG(OBSSource, OBSSource(obs_sceneitem_get_source(item))));
@@ -135,7 +160,7 @@ void PropertiesDock::scene_item_select(void *param, calldata_t *cd)
 void PropertiesDock::scene_item_deselect(void *param, calldata_t *cd)
 {
 	auto this_ = static_cast<PropertiesDock *>(param);
-	if (this_->exiting)
+	if (this_->exiting || this_->collectionChanging.load())
 		return;
 	auto item = (obs_sceneitem_t *)calldata_ptr(cd, "item");
 	if (obs_weak_source_references_source(this_->current_source, obs_sceneitem_get_source(item))) {
@@ -150,7 +175,7 @@ void PropertiesDock::scene_item_deselect(void *param, calldata_t *cd)
 void PropertiesDock::scene_item_remove(void *param, calldata_t *cd)
 {
 	auto this_ = static_cast<PropertiesDock *>(param);
-	if (this_->exiting)
+	if (this_->exiting || this_->collectionChanging.load())
 		return;
 	auto item = (obs_sceneitem_t *)calldata_ptr(cd, "item");
 	QMetaObject::invokeMethod(transform_dock, "unsetItem", Qt::QueuedConnection, Q_ARG(OBSSceneItem, item));
@@ -159,6 +184,8 @@ void PropertiesDock::scene_item_remove(void *param, calldata_t *cd)
 void PropertiesDock::scene_item_add(void *param, calldata_t *cd)
 {
 	UNUSED_PARAMETER(param);
+	if (static_cast<PropertiesDock *>(param)->collectionChanging.load())
+		return;
 	auto item = (obs_sceneitem_t *)calldata_ptr(cd, "item");
 	if (obs_sceneitem_is_group(item)) {
 		auto group = obs_sceneitem_get_source(item);
@@ -176,7 +203,7 @@ void PropertiesDock::scene_item_add(void *param, calldata_t *cd)
 
 void PropertiesDock::SceneChanged(OBSSource scene)
 {
-	if (!scene || obs_source_removed(scene))
+	if (!scene || obs_source_removed(scene) || collectionChanging.load())
 		return;
 	auto ssh = obs_source_get_signal_handler(scene);
 	signal_handler_disconnect(ssh, "item_select", scene_item_select, this);
@@ -224,7 +251,7 @@ void PropertiesDock::SceneChanged(OBSSource scene)
 
 void PropertiesDock::TransitionChanged(OBSSource transition)
 {
-	if (!transition || obs_source_removed(transition))
+	if (!transition || obs_source_removed(transition) || collectionChanging.load())
 		return;
 
 	auto active_source = obs_transition_get_active_source(transition);
@@ -247,6 +274,8 @@ void PropertiesDock::TransitionChanged(OBSSource transition)
 void PropertiesDock::transition_start(void *param, calldata_t *cd)
 {
 	auto this_ = static_cast<PropertiesDock *>(param);
+	if (this_->collectionChanging.load())
+		return;
 	auto transition = (obs_source_t *)calldata_ptr(cd, "source");
 	auto active_source = obs_transition_get_active_source(transition);
 	if (active_source) {
@@ -260,6 +289,8 @@ void PropertiesDock::transition_start(void *param, calldata_t *cd)
 void PropertiesDock::transition_stop(void *param, calldata_t *cd)
 {
 	auto this_ = static_cast<PropertiesDock *>(param);
+	if (this_->collectionChanging.load())
+		return;
 	auto transition = (obs_source_t *)calldata_ptr(cd, "source");
 	auto active_source = obs_transition_get_active_source(transition);
 	if (active_source) {
@@ -272,6 +303,8 @@ void PropertiesDock::transition_stop(void *param, calldata_t *cd)
 
 void PropertiesDock::SourceChanged(OBSSource source)
 {
+	if (source && collectionChanging.load())
+		return;
 	if (current_source) {
 		if (obs_weak_source_references_source(current_source, source))
 			return;
@@ -303,6 +336,8 @@ void PropertiesDock::SourceDeselected(OBSSource source)
 
 void PropertiesDock::LoadProperties(OBSSource source)
 {
+	if (source && collectionChanging.load())
+		return;
 	if (current_properties) {
 		auto prev_source = obs_weak_source_get_source(current_properties);
 		signal_handler_disconnect(obs_source_get_signal_handler(prev_source), "update_properties", update_properties, this);
@@ -361,6 +396,8 @@ void PropertiesDock::LoadProperties(OBSSource source)
 void PropertiesDock::source_remove(void *param, calldata_t *cd)
 {
 	auto this_ = static_cast<PropertiesDock *>(param);
+	if (this_->collectionChanging.load())
+		return;
 	auto source = (obs_source_t *)calldata_ptr(cd, "source");
 	if (obs_weak_source_references_source(this_->current_source, source)) {
 		QMetaObject::invokeMethod(this_, "SourceDeselected", Qt::QueuedConnection, Q_ARG(OBSSource, OBSSource(source)));
@@ -370,6 +407,8 @@ void PropertiesDock::source_remove(void *param, calldata_t *cd)
 void PropertiesDock::properties_remove(void *param, calldata_t *cd)
 {
 	auto this_ = static_cast<PropertiesDock *>(param);
+	if (this_->collectionChanging.load())
+		return;
 	auto source = (obs_source_t *)calldata_ptr(cd, "source");
 	if (!obs_weak_source_references_source(this_->current_properties, source))
 		return;
@@ -388,6 +427,8 @@ void PropertiesDock::properties_remove(void *param, calldata_t *cd)
 void PropertiesDock::update_properties(void *param, calldata_t *cd)
 {
 	auto this_ = static_cast<PropertiesDock *>(param);
+	if (this_->collectionChanging.load())
+		return;
 	auto source = (obs_source_t *)calldata_ptr(cd, "source");
 	if (!obs_weak_source_references_source(this_->current_properties, source))
 		return;
@@ -1010,6 +1051,8 @@ void PropertiesDock::RefreshProperties(obs_properties_t *properties, QFormLayout
 void PropertiesDock::scene_item_transform(void *param, calldata_t *cd)
 {
 	UNUSED_PARAMETER(param);
+	if (static_cast<PropertiesDock *>(param)->collectionChanging.load())
+		return;
 	//auto this_ = static_cast<PropertiesDock *>(param);
 	auto item = (obs_sceneitem_t *)calldata_ptr(cd, "item");
 	QMetaObject::invokeMethod(transform_dock, "sceneItemTransform", Qt::QueuedConnection,
@@ -1019,6 +1062,8 @@ void PropertiesDock::scene_item_transform(void *param, calldata_t *cd)
 void PropertiesDock::scene_item_locked(void *param, calldata_t *cd)
 {
 	UNUSED_PARAMETER(param);
+	if (static_cast<PropertiesDock *>(param)->collectionChanging.load())
+		return;
 	//auto this_ = static_cast<PropertiesDock *>(param);
 	auto item = (obs_sceneitem_t *)calldata_ptr(cd, "item");
 	QMetaObject::invokeMethod(transform_dock, "sceneItemLocked", Qt::QueuedConnection, Q_ARG(OBSSceneItem, OBSSceneItem(item)));

@@ -1,0 +1,28 @@
+# Verified Aitum++ lessons
+
+## Stop old Properties/Transform notifications before collection teardown
+
+On 19 October 2026, switching `coffee shop coding` to `3000ad v3 new` reproduced
+OBS's source-cleanup error even after the separate Qt cursor crash was fixed.
+Temporary libobs ownership traces proved that `PropertiesDock::scene_item_remove`
+queued `TransformDock::unsetItem` with a strong `OBSSceneItem` while the old scene
+was being destroyed. That message outlived OBS's cleanup check and held the macOS
+screen-capture source alive. Its final release appeared in Aitum's metatype
+destructor inside `QQueuedMetaCallEvent`, after the failure dialog began.
+
+Use the existing `SCENE_COLLECTION_CHANGING` / `SCENE_COLLECTION_CHANGED` events
+to suspend old Properties callbacks during teardown. Cancel pending notifications
+only on the three persistent Properties, Filters and Transform receivers and
+clear their selected objects on the UI thread before OBS removes sources.
+Callbacks can originate on OBS's destruction thread, so the collection-changing
+flag is atomic. Resume ordinary selection/removal updates after the collection
+loads. Never remove OBS's source-cleanup/data-corruption guard or add a timed retry
+to conceal a retained reference.
+
+`tests/test-scene-cleanup.py --qt-prefix QT_PREFIX` compiles the actual lifecycle
+method and removal callback against Qt's event queue. It verifies cancellation of
+already queued ownership, 100 teardown removals without retaining an item, normal
+removal after loading, and absent optional dock receivers. Supplying
+`--callback-ref 88487e55cd185fc9827dd555fae87ad6b069bc3f` reproduces the old
+callback's failed ownership assertion. The separate screen-capture restart tests
+must still pass; healthy capture must not be forcibly rebuilt.
