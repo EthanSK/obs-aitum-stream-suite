@@ -26,3 +26,19 @@ removal after loading, and absent optional dock receivers. Supplying
 `--callback-ref 88487e55cd185fc9827dd555fae87ad6b069bc3f` reproduces the old
 callback's failed ownership assertion. The separate screen-capture restart tests
 must still pass; healthy capture must not be forcibly rebuilt.
+
+## Check the Outputs toolbar at dock width
+
+The OBS toolbar theme limits icon buttons. Qt treated `max-width: none` as zero
+in the local override and elided the Start All Outputs label. Check the label
+and arrow together, and keep Stop All in place when the pending label is shorter.
+
+Run `python3 tests/test-start-all.py --qt-prefix QT_PREFIX` on macOS after
+configuring the project. It compiles the production toolbar code with
+offscreen Qt and records requests instead of connecting to OBS. Add
+`--preview toolbar.png` for a visual check. Settings and Add use stand-in icons.
+
+For the local OBS++ 32.2.2 build with Qt 6.11.1, use that host's Qt dependency
+directory as QT_PREFIX. When switching from the preset's older Qt, append
+`-U 'Qt6*_DIR' -DQt6_DIR="$QT_PREFIX/lib/cmake/Qt6" -DQt6_ROOT="$QT_PREFIX"`
+to the configure command. Check the linked Qt frameworks with `otool -L`.

@@ -12,6 +12,7 @@
 #include <src/utils/widgets/output-widget.hpp>
 
 class QAction;
+class QMenu;
 class QToolButton;
 
 class OutputDock : public QFrame {
@@ -33,6 +34,7 @@ private:
 	QFrame *mainVirtualCamGroup = nullptr;
 	QAction *startAllAction = nullptr;
 	QToolButton *startAllButton = nullptr;
+	QMenu *startMenu = nullptr;
 	QAction *stopAllAction = nullptr;
 	QToolButton *stopAllButton = nullptr;
 	QString mainPlatformUrl;
@@ -70,6 +72,7 @@ private:
 	std::function<void()> mainVirtualCamOnStarted;
 
 	static void frontend_event(enum obs_frontend_event event, void *private_data);
+	void UpdateStartMenu();
 	void SetOutputsStarting(bool starting);
 	void SetOutputsStopping(bool stopping);
 	void UpdateMainStreamRowStyle(bool active);

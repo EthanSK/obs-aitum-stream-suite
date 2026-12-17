@@ -17,7 +17,8 @@ changing the main recording.
 - **Tools → Aitum++ Controls** shows the extra canvas and Outputs docks.
 - **Tools → Aitum++ Workspaces (Advanced)** provides Live, Build and custom dock layouts. It opens by default after preserving the normal OBS layout; uncheck it to return to that layout for the session.
 - **Tools → Aitum++ Settings** opens canvas/output configuration; the Outputs dock gear opens it too.
-- The Outputs dock provides individual controls, grouped start/stop actions and bitrate, dropped-frame and congestion information. CPU is the shared OBS process total.
+- In the Outputs dock, click **Start All Outputs** to start everything configured for that action. Use the arrow beside it for **Start All Streams** or **Start All Recordings**.
+- The dock also provides individual controls, Stop All and bitrate, dropped-frame and congestion information. CPU is the shared OBS process total.
 
 The fork preserves the selected theme, mixer orientation and context toolbars.
 It does not turn the main preview into a dock unless `Aitum/MainCanvasDock=true`

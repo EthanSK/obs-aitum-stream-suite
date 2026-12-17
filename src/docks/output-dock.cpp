@@ -3,6 +3,7 @@
 #include "../version.h"
 #include <obs-frontend-api.h>
 #include <obs-module.h>
+#include <algorithm>
 #include <QCheckBox>
 #include <QDateTime>
 #include <QGroupBox>
@@ -67,38 +68,17 @@ OutputDock::OutputDock(QWidget *parent) : QFrame(parent)
 #else
 		QIcon(":/res/images/media/media_play.svg"),
 #endif
-		QString::fromUtf8(obs_module_text("StartAll")));
-	connect(startAllAction, &QAction::triggered, [this] {
-		QMenu startMenu;
-		auto a2 = startMenu.addAction(
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
-			QIcon::fromTheme(QIcon::ThemeIcon::MediaPlaybackStart, QIcon(":/res/images/media/media_play.svg")),
-#else
-			QIcon(":/res/images/media/media_play.svg"),
-#endif
-			QString::fromUtf8(obs_module_text("StartAllOutputs")), [this]() { StartAll(false, false); });
-		a2->setProperty("themeID", QVariant(QString::fromUtf8("playIcon")));
-		a2->setProperty("class", "icon-media-play");
-		if (mainStreamEnabled || std::find_if(outputWidgets.begin(), outputWidgets.end(),
-						      [](OutputWidget *w) { return w->IsStream(); }) != outputWidgets.end()) {
-			startMenu.addAction(QIcon(QString::fromUtf8(":/aitum/media/stream.svg")),
-					    QString::fromUtf8(obs_module_text("StartAllStreams")),
-					    [this]() { StartAll(true, false); });
-		}
-		if (mainRecordEnabled || std::find_if(outputWidgets.begin(), outputWidgets.end(),
-						      [](OutputWidget *w) { return w->IsRecord(); }) != outputWidgets.end()) {
-			startMenu.addAction(QIcon(QString::fromUtf8(":/aitum/media/record.svg")),
-					    QString::fromUtf8(obs_module_text("StartAllRecordings")),
-					    [this]() { StartAll(false, true); });
-		}
-		startMenu.exec(QCursor::pos());
-	});
+		QString::fromUtf8(obs_module_text("StartAllOutputs")), this, [this] { StartAll(false, false); });
 	startAllButton = static_cast<QToolButton *>(toolbar->widgetForAction(startAllAction));
 	startAllButton->setProperty("themeID", QVariant(QString::fromUtf8("playIcon")));
 	startAllButton->setProperty("class", "icon-media-play");
-	startAllAction->setIconText(QString::fromUtf8(obs_module_text("StartAll")));
+	// "Start All Outputs" is the main click. Only the arrow offers narrower choices. — GPT-6.3 Astra
+	startAllButton->setPopupMode(QToolButton::MenuButtonPopup);
+	startMenu = new QMenu(startAllButton);
+	UpdateStartMenu();
 	startAllButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-	startAllButton->setStyleSheet("QToolButton { min-width: 80px; max-width: none; }");
+	// Override the OBS icon-only limit. Qt treats "max-width: none" as zero and clips the label. Found and fixed by GPT-6.3 Astra.
+	startAllButton->setStyleSheet("QToolButton { min-width: 80px; max-width: 1024px; }");
 
 	stopAllAction = toolbar->addAction(
 #if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
@@ -584,6 +564,7 @@ void OutputDock::LoadSettings()
 	}
 
 	obs_data_array_release(outputs2);
+	UpdateStartMenu();
 
 	QWidget *spacer = new QWidget();
 	spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -807,13 +788,29 @@ void OutputDock::StartNextOutput()
 	}
 }
 
+void OutputDock::UpdateStartMenu()
+{
+	startMenu->clear();
+	if (mainStreamEnabled || std::any_of(outputWidgets.begin(), outputWidgets.end(), [](auto *w) { return w->IsStream(); })) {
+		startMenu->addAction(QIcon(QString::fromUtf8(":/aitum/media/stream.svg")),
+				     QString::fromUtf8(obs_module_text("StartAllStreams")), this, [this] { StartAll(true, false); });
+	}
+	if (mainRecordEnabled || std::any_of(outputWidgets.begin(), outputWidgets.end(), [](auto *w) { return w->IsRecord(); })) {
+		startMenu->addAction(QIcon(QString::fromUtf8(":/aitum/media/record.svg")),
+				     QString::fromUtf8(obs_module_text("StartAllRecordings")), this, [this] { StartAll(false, true); });
+	}
+	startAllButton->setMenu(startMenu->isEmpty() ? nullptr : startMenu);
+}
+
 void OutputDock::SetOutputsStarting(bool starting)
 {
 	outputsStarting = starting;
 	if (!startAllAction || !startAllButton)
 		return;
 	startAllAction->setEnabled(!starting); // Start All owns one sequential queue, so its pending state is also the lock that prevents duplicate queue submissions. (Codex task: 019ff120-ea11-71a3-8b65-c55b45cac2fe)
-	const auto text = QString::fromUtf8(obs_module_text(starting ? "StartingOutputs" : "StartAll"));
+	// Keep Stop All out from under a second click when "Starting..." replaces the longer label. — GPT-6.3 Astra
+	startAllButton->setMinimumWidth(starting ? startAllButton->sizeHint().width() : 0);
+	const auto text = QString::fromUtf8(obs_module_text(starting ? "StartingOutputs" : "StartAllOutputs"));
 	startAllAction->setText(text);
 	startAllAction->setIconText(text);
 	startAllButton->repaint();
