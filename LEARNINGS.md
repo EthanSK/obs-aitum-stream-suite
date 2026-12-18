@@ -36,7 +36,13 @@ and arrow together, and keep Stop All in place when the pending label is shorter
 Run `python3 tests/test-start-all.py --qt-prefix QT_PREFIX` on macOS after
 configuring the project. It compiles the production toolbar code with
 offscreen Qt and records requests instead of connecting to OBS. Add
-`--preview toolbar.png` for a visual check. Settings and Add use stand-in icons.
+`--preview toolbar.png` for a visual check. The fixture uses the OBS dark theme icons.
+
+Qt's split-button menu can be only a few pixels wide. Widening the menu
+subcontrol alone overlaps the end of the label. Reserve space for it on
+the main button too. Verify actual clicks at both corners, the centre and
+just across the divider. A click near the right edge alone misses a tiny
+target, and an incorrect split could start a broadcast.
 
 For the local OBS++ 32.2.2 build with Qt 6.11.1, use that host's Qt dependency
 directory as QT_PREFIX. When switching from the preset's older Qt, append

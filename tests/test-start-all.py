@@ -33,9 +33,11 @@ fixture = r'''
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QStyle>
+#include <QtWidgets/QStyleOptionToolButton>
 #include <QtWidgets/QToolBar>
 #include <QtWidgets/QToolButton>
 #include <QtGui/QMouseEvent>
+#include <QtCore/QDir>
 #include <QtCore/QTimer>
 #include <QtCore/QResource>
 #include <algorithm>
@@ -50,6 +52,8 @@ for key in ("StartAllOutputs", "StartAllStreams", "StartAllRecordings", "Startin
 fixture += r'''
     return key;
 }
+bool darkTheme = true;
+bool obs_frontend_is_theme_dark() { return darkTheme; }
 struct OutputWidget {
     bool stream;
     bool IsStream() const { return stream; }
@@ -69,10 +73,11 @@ struct OutputDock : QWidget {
     }
     void StopAll(bool, bool) { calls.push_back(-1); }
     void UpdateStartMenu();
+    void UpdateStartButtonStyle();
     void SetOutputsStarting(bool);
     OutputDock() {
-        toolbar->addAction(style()->standardIcon(QStyle::SP_FileDialogDetailedView), "Settings");
-        toolbar->addAction(style()->standardIcon(QStyle::SP_FileDialogNewFolder), "Add");
+        toolbar->addAction(QIcon("theme:Dark/settings/general.svg"), "Settings");
+        toolbar->addAction(QIcon("theme:Dark/plus.svg"), "Add");
 '''
 fixture += section("startAllAction = toolbar->addAction(", "a = addMenu->addAction(")
 fixture += "    }\n};\n"
@@ -89,21 +94,42 @@ int main(int argc, char **argv) {
     QApplication app(argc, argv);
     assert(QResource::registerResource("aitum.rcc"));
     assert(QResource::registerResource("obs.rcc"));
+    auto font = app.font();
+    font.setPixelSize(12);
+    app.setFont(font);
+    QDir::addSearchPath("theme", qEnvironmentVariable("OBS_TEST_THEMES"));
     OutputDock dock;
     auto button = dock.startAllButton;
     auto menu = dock.startMenu;
     auto toolbar = dock.toolbar;
     toolbar->setIconSize({16,16});
     dock.resize(276, 34);
-    toolbar->setStyleSheet("QToolBar { spacing: 0; padding: 1px; } QToolButton { "
-                          "margin: 1px; padding: 5px; max-width: 16px; max-height: 16px; }");
+    toolbar->setStyleSheet(R"(
+        QToolBar { background: #272a33; border-top: 1px solid #3c404d; spacing: 0; padding: 1px; }
+        QToolButton { margin: 1px; margin-top: 2px; padding: 5px; max-width: 16px; max-height: 16px;
+                      border: 1px solid transparent; border-radius: 4px; background: transparent; color: white; }
+        QToolButton:hover { background: #464b59; border-color: #5b6273; }
+    )");
     toolbar->resize(dock.size());
     dock.show();
     app.processEvents();
+    button->setAttribute(Qt::WA_UnderMouse, true);
     if (argc > 1) assert(toolbar->grab().save(argv[1]));
+    QStyleOptionToolButton opt;
+    opt.initFrom(button);
+    opt.features = QStyleOptionToolButton::MenuButtonPopup | QStyleOptionToolButton::HasMenu;
+    opt.subControls = QStyle::SC_ToolButton | QStyle::SC_ToolButtonMenu;
+    opt.toolButtonStyle = button->toolButtonStyle();
+    opt.iconSize = button->iconSize();
+    opt.icon = button->icon();
+    opt.text = button->text();
+    const auto arrow = button->style()->subControlRect(QStyle::CC_ToolButton, &opt, QStyle::SC_ToolButtonMenu, button);
+    assert(arrow.width() >= 24 && arrow.right() == button->rect().right());
+    assert(arrow.height() == button->height());
+    assert(arrow.left() >= button->fontMetrics().horizontalAdvance(button->text()) + button->iconSize().width() + 12);
+    printf("Menu target %d x %d, total width %d\n", arrow.width(), arrow.height(), button->width());
     assert(dock.stopAllButton->isVisible());
     const auto stopLeft = dock.stopAllButton->x();
-    assert(button->width() >= button->fontMetrics().horizontalAdvance(button->text()) + button->iconSize().width() + 12);
     assert(button->isVisible() && button->text() == "Start All Outputs");
     assert(button->defaultAction() == dock.startAllAction);
     assert(button->menu() == menu && menu->actions().size() == 2);
@@ -118,10 +144,11 @@ int main(int argc, char **argv) {
     app.processEvents();
     assert(dock.stopAllButton->isVisible() && dock.stopAllButton->x() == stopLeft);
     mainClick();
-    assert(dock.calls.size() == 1);
+    click(button, arrow.center());
+    assert(dock.calls.size() == 1 && openings == 0);
     dock.SetOutputsStarting(false);
     assert(button->isEnabled() && button->text() == "Start All Outputs");
-    for (int choice : {-1, 0, 1}) {
+    auto menuClick = [&](QPoint point, int choice) {
         auto before = dock.calls.size();
         bool opened = false;
         QTimer::singleShot(0, menu, [&, choice] {
@@ -130,20 +157,24 @@ int main(int argc, char **argv) {
             if (choice < 0) menu->close();
             else click(menu, menu->actionGeometry(menu->actions()[choice]).center());
         });
-        click(button, {button->width() - 5, button->height() / 2});
+        click(button, point);
         app.processEvents();
         assert(opened && !menu->isVisible());
         assert(dock.calls.size() == before + (choice >= 0));
         if (choice >= 0) assert(dock.calls.back() == choice + 1);
         dock.SetOutputsStarting(false);
-    }
+    };
+    menuClick(arrow.topLeft(), -1);
+    menuClick(arrow.center(), 0);
+    menuClick(arrow.bottomRight(), 1);
     assert(openings == 3);
-    mainClick();
+    click(button, {arrow.left() - 1, arrow.center().y()});
     assert(dock.calls.back() == 0 && openings == 3);
     dock.SetOutputsStarting(false);
     dock.mainStreamEnabled = dock.mainRecordEnabled = false;
     dock.UpdateStartMenu();
-    assert(!button->menu());
+    app.processEvents();
+    assert(!button->menu() && button->width() < arrow.left() + 12);
     mainClick();
     assert(dock.calls.back() == 0 && openings == 3);
     dock.SetOutputsStarting(false);
@@ -156,16 +187,24 @@ int main(int argc, char **argv) {
     dock.UpdateStartMenu();
     dock.UpdateStartMenu();
     assert(menu->actions().size() == 1 && menu->actions().first()->text() == "Start All Streams");
+    app.processEvents();
+    assert(button->width() == opt.rect.width());
+    assert(button->styleSheet().contains("theme:Dark/down.svg"));
+    darkTheme = false;
+    dock.UpdateStartButtonStyle();
+    assert(button->styleSheet().contains("theme:Light/down.svg"));
     dock.stopAllButton->click();
     assert((dock.calls == std::vector<int>{0,1,2,0,0,-1}));
-    puts("PASS: primary click, duplicate prevention, arrow/cancel, streams only, recordings only, profile reload, Stop All");
+    puts("PASS: primary click, duplicate prevention, split boundary, dropdown corners/cancel, "
+         "streams only, recordings only, profile reload, theme switch, Stop All");
 }
 '''
 with tempfile.TemporaryDirectory(prefix="aitum-start-all-") as tmp:
     path = Path(tmp)
     cpp = path / "toolbar.cpp"
     cpp.write_text(fixture)
-    images = next((root / ".deps").glob("obs-studio-*/frontend/forms/images/media"))
+    themes = next((root / ".deps").glob("obs-studio-*/frontend/data/themes"))
+    images = themes / "Dark/media"
     icons = path / "icons.qrc"
     icons.write_text('<RCC><qresource prefix="/res/images/media">' +
                      ''.join(f'<file alias="{name}">{images / name}</file>'
@@ -177,4 +216,5 @@ with tempfile.TemporaryDirectory(prefix="aitum-start-all-") as tmp:
                     "-framework", "QtWidgets", "-framework", "QtGui", "-framework", "QtCore",
                     "-Wl,-rpath," + str(qt / "lib"), str(cpp), "-o", str(path / "toolbar")], check=True)
     subprocess.run([str(path / "toolbar")] + ([str(args.preview)] if args.preview else []), check=True, cwd=path, timeout=15,
-                   env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_PLUGIN_PATH": str(qt / "plugins")})
+                   env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_PLUGIN_PATH": str(qt / "plugins"),
+                        "OBS_TEST_THEMES": str(themes)})

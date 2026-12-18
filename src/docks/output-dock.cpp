@@ -78,8 +78,6 @@ OutputDock::OutputDock(QWidget *parent) : QFrame(parent)
 	startMenu = new QMenu(startAllButton);
 	UpdateStartMenu();
 	startAllButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-	// Override the OBS icon-only limit. Qt treats "max-width: none" as zero and clips the label. Found and fixed by GPT-6.3 Astra.
-	startAllButton->setStyleSheet("QToolButton { min-width: 80px; max-width: 1024px; }");
 
 	stopAllAction = toolbar->addAction(
 #if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
@@ -803,6 +801,28 @@ void OutputDock::UpdateStartMenu()
 				     QString::fromUtf8(obs_module_text("StartAllRecordings")), this, [this] { StartAll(false, true); });
 	}
 	startAllButton->setMenu(startMenu->isEmpty() ? nullptr : startMenu);
+	UpdateStartButtonStyle();
+}
+
+void OutputDock::UpdateStartButtonStyle()
+{
+	// Override the OBS icon-only limit. Qt treats "max-width: none" as zero and clips the label. Found and fixed by GPT-6.3 Astra.
+	QString style = QStringLiteral("QToolButton { min-width: 80px; max-width: 1024px; }");
+	if (startAllButton->menu()) {
+		// The arrow is a separate click. Qt widens its hit area without reserving label space, so size both together.
+		// Found and fixed by GPT-6.3 Astra.
+		constexpr int menuWidth = 26;
+		style += QStringLiteral("QToolButton { padding-right: %1px; }"
+					"QToolButton::menu-button { subcontrol-origin: margin; subcontrol-position: right center;"
+					" width: %1px; margin: 2px 1px 1px 0; border-left: 1px solid rgba(148, 156, 177, 140);"
+					" border-top-right-radius: 4px; border-bottom-right-radius: 4px; }"
+					"QToolButton::menu-button:hover { background: rgba(148, 156, 177, 48); }"
+					"QToolButton::menu-arrow { image: url(theme:%2/down.svg); width: 14px; height: 14px; }")
+				 .arg(menuWidth)
+				 .arg(obs_frontend_is_theme_dark() ? QStringLiteral("Dark") : QStringLiteral("Light"));
+	}
+	if (startAllButton->styleSheet() != style)
+		startAllButton->setStyleSheet(style);
 }
 
 void OutputDock::SetOutputsStarting(bool starting)
@@ -840,6 +860,9 @@ void OutputDock::frontend_event(enum obs_frontend_event event, void *private_dat
 	if (!dock)
 		return;
 	switch (event) {
+	case OBS_FRONTEND_EVENT_THEME_CHANGED:
+		dock->UpdateStartButtonStyle();
+		break;
 	case OBS_FRONTEND_EVENT_STREAMING_STARTED:
 		if (dock->mainStreamOnStarted) {
 			blog(LOG_INFO, "[Aitum Stream Suite] Main stream started, starting next output");

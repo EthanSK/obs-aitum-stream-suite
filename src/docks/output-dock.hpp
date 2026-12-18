@@ -73,6 +73,7 @@ private:
 
 	static void frontend_event(enum obs_frontend_event event, void *private_data);
 	void UpdateStartMenu();
+	void UpdateStartButtonStyle();
 	void SetOutputsStarting(bool starting);
 	void SetOutputsStopping(bool stopping);
 	void UpdateMainStreamRowStyle(bool active);
