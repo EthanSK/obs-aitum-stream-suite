@@ -1,4 +1,5 @@
 #include "output-dock.hpp"
+#include "canvas-dock.hpp"
 
 #include "../version.h"
 #include <obs-frontend-api.h>
@@ -138,6 +139,7 @@ OutputDock::OutputDock(QWidget *parent) : QFrame(parent)
 	connect(mainStreamButton, &QPushButton::clicked, [this] {
 		if (mainStreamStarting || mainStreamStopping)
 			return;
+		CanvasDock::PreparePendingVideo();
 		const auto config = obs_frontend_get_user_config();
 		if (obs_frontend_streaming_active()) {
 			mainStreamButton->setChecked(true); // A checkable button unchecks before clicked runs; restore the live state before any confirmation dialog so stop never flickers off and back on. (Codex task: 019ff120-ea11-71a3-8b65-c55b45cac2fe)
@@ -311,6 +313,7 @@ OutputDock::OutputDock(QWidget *parent) : QFrame(parent)
 		if (exiting)
 			return;
 
+		CanvasDock::PreparePendingVideo();
 		if (mainPlatformIconLabel) {
 			auto service = obs_frontend_get_streaming_service();
 			auto url = QString::fromUtf8(
@@ -904,6 +907,8 @@ void OutputDock::StartAll(bool streamOnly, bool recordOnly)
 		blog(LOG_INFO, "[Aitum Stream Suite] ignored duplicate Start All while outputs are starting");
 		return;
 	}
+	// Start All must repair extras before the first output locks video settings. — GPT-6.3 Astra
+	CanvasDock::PreparePendingVideo();
 	outputsToStart.clear();
 	if (mainStreamEnabled && !recordOnly) {
 		bool warnBeforeStreamStart =

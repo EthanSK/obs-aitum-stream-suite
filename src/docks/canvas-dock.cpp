@@ -89,28 +89,11 @@ CanvasDock::CanvasDock(obs_data_t *settings_, QWidget *parent)
 		}
 	}
 	if (canvas) {
-		obs_video_info ovi;
-		if (!obs_canvas_get_video_info(canvas, &ovi) ||
-		    (ovi.base_width != canvas_width || ovi.base_height != canvas_height || ovi.output_width != canvas_width ||
-		     ovi.output_height != canvas_height)) {
-			obs_get_video_info(&ovi);
-			ovi.base_height = canvas_height;
-			ovi.base_width = canvas_width;
-			ovi.output_height = canvas_height;
-			ovi.output_width = canvas_width;
-			if (obs_canvas_reset_video(canvas, &ovi)) {
-				blog(LOG_INFO, "[Aitum Stream Suite] Canvas '%s' reset video %ux%u", obs_canvas_get_name(canvas),
-				     canvas_width, canvas_height);
-			} else {
-				blog(LOG_ERROR, "[Aitum Stream Suite] Failed to reset video on canvas '%s'",
-				     obs_canvas_get_name(canvas));
-			}
-		}
 		if (strcmp(obs_data_get_string(settings, "uuid"), "") == 0) {
 			obs_data_set_string(settings, "uuid", obs_canvas_get_uuid(canvas));
 		}
 	} else {
-		obs_video_info ovi;
+		obs_video_info ovi{};
 		obs_get_video_info(&ovi);
 		ovi.base_height = canvas_height;
 		ovi.base_width = canvas_width;
@@ -126,6 +109,7 @@ CanvasDock::CanvasDock(obs_data_t *settings_, QWidget *parent)
 		}
 	}
 	if (canvas) {
+		EnsureVideo();
 		auto sh = obs_canvas_get_signal_handler(canvas);
 		signal_handler_connect(sh, "source_add", source_add, this);
 	}
@@ -6156,21 +6140,65 @@ void CanvasDock::UpdateSettings(obs_data_t *s)
 		canvas_height = 1920;
 	}
 
-	obs_video_info ovi;
-	if (obs_canvas_get_video_info(canvas, &ovi) && (ovi.base_width != canvas_width || ovi.base_height != canvas_height ||
-							ovi.output_width != canvas_width || ovi.output_height != canvas_height)) {
-		obs_get_video_info(&ovi);
-		ovi.base_height = canvas_height;
-		ovi.base_width = canvas_width;
-		ovi.output_height = canvas_height;
-		ovi.output_width = canvas_width;
-		if (obs_canvas_reset_video(canvas, &ovi)) {
-			blog(LOG_INFO, "[Aitum Stream Suite] Canvas '%s' reset video %ux%u", obs_canvas_get_name(canvas),
-			     canvas_width, canvas_height);
-		} else {
-			blog(LOG_ERROR, "[Aitum Stream Suite] Failed to reset video on canvas '%s'", obs_canvas_get_name(canvas));
-		}
+	EnsureVideo();
+}
+
+// A profile can load while the last recording is still closing. Remember the missing
+// video on this dock only, so a later profile cannot restore a stale canvas. — GPT-6.3 Astra
+bool CanvasDock::EnsureVideo()
+{
+	videoPending = false;
+	if (!canvas || !settings || obs_canvas_removed(canvas) || obs_canvas_get_flags(canvas) != PROGRAM)
+		return false;
+
+	if (VideoReady())
+		return true;
+
+	obs_video_info info{};
+	if (obs_video_active() || !obs_get_video_info(&info)) {
+		videoPending = true;
+		return false;
 	}
+
+	info.base_width = info.output_width = canvas_width;
+	info.base_height = info.output_height = canvas_height;
+	if (!obs_canvas_reset_video(canvas, &info) || !VideoReady()) {
+		videoPending = obs_video_active();
+		blog(LOG_WARNING, "[Aitum++] Could not initialise canvas '%s' at %ux%u", obs_canvas_get_name(canvas),
+		     canvas_width, canvas_height);
+		return false;
+	}
+	blog(LOG_INFO, "[Aitum++] Canvas '%s' video ready at %ux%u", obs_canvas_get_name(canvas), canvas_width, canvas_height);
+	return true;
+}
+
+bool CanvasDock::VideoReady() const
+{
+	obs_video_info info{};
+	return canvas && !obs_canvas_removed(canvas) && obs_canvas_get_video(canvas) &&
+	       obs_canvas_get_video_info(canvas, &info) && info.base_width == canvas_width &&
+	       info.base_height == canvas_height && info.output_width == canvas_width && info.output_height == canvas_height;
+}
+
+void CanvasDock::PreparePendingVideo()
+{
+	for (auto *dock : canvas_docks) {
+		if (dock->videoPending && !obs_video_active())
+			dock->EnsureVideo();
+	}
+}
+
+bool CanvasDock::EnsureOutputVideo(obs_canvas_t *target, bool checkOnly)
+{
+	if (!target || obs_canvas_removed(target))
+		return false;
+	for (auto *dock : canvas_docks) {
+		if (dock->canvas == target && dock->settings)
+			return checkOnly ? dock->VideoReady() : dock->EnsureVideo();
+	}
+
+	// Main and clone canvases belong to other owners. Never reset or substitute them. — GPT-6.3 Astra
+	return obs_canvas_get_video(target) != nullptr;
 }
 
 void CanvasDock::reset_live_state()

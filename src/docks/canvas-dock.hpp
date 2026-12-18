@@ -66,6 +66,9 @@ private:
 	obs_scene_t *scene = nullptr;
 	//obs_view_t *view = nullptr;
 	obs_canvas_t *canvas = nullptr;
+	bool videoPending = false;
+	bool EnsureVideo();
+	bool VideoReady() const;
 
 	bool locked = false;
 	bool selectionBox = false;
@@ -283,6 +286,8 @@ public:
 	~CanvasDock();
 
 	obs_canvas_t *GetCanvas() const { return canvas; }
+	static void PreparePendingVideo();
+	static bool EnsureOutputVideo(obs_canvas_t *target, bool checkOnly = false);
 	void UpdateSettings(obs_data_t *settings);
 
 	uint32_t GetCanvasWidth() { return canvas_width; };

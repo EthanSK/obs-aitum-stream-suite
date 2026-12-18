@@ -42,3 +42,29 @@ For the local OBS++ 32.2.2 build with Qt 6.11.1, use that host's Qt dependency
 directory as QT_PREFIX. When switching from the preset's older Qt, append
 `-U 'Qt6*_DIR' -DQt6_DIR="$QT_PREFIX/lib/cmake/Qt6" -DQt6_ROOT="$QT_PREFIX"`
 to the configure command. Check the linked Qt frameworks with `otool -L`.
+
+## Recover an extra canvas when a profile loads during output shutdown
+
+A saved canvas can exist without video. A profile and scene collection change
+can finish before the previous recording stops, and libobs refuses a canvas
+reset while video is active. The encoder then sees 0 × 0. Rounding that up
+to 8 × 8 never supplies the missing video.
+
+Check the actual canvas and its dimensions when loading or updating the
+dock. Retry pending work when video is idle and before the grouped start
+queue takes the main output live. A healthy second canvas can be used while
+the first stream is active. Never substitute the main picture or reset a
+live canvas. Recovery restores video only. The user still starts the stream.
+
+On macOS, run the isolated regression with the matching OBS source tree,
+app frameworks, native dependencies and Qt directory.
+
+```sh
+python3 tests/test-output-canvas.py --obs-source "$OBS_SOURCE" \
+  --frameworks "$OBS_APP/Contents/Frameworks" --obs-deps "$OBS_DEPS" \
+  --qt-prefix "$QT_PREFIX"
+```
+
+It starts a private libobs context, uses a raw video callback to hold the
+main video active, and checks real canvas dimensions and encoder binding.
+Qt runs offscreen. The encoder is a stand-in and no service is contacted.

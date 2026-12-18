@@ -1,9 +1,12 @@
 #include "output-widget.hpp"
+#include "../../docks/canvas-dock.hpp"
+#include <algorithm>
 #include <obs.hpp>
 #include <obs-frontend-api.h>
 #include <obs-module.h>
 #include <QCheckBox>
 #include <QHBoxLayout>
+#include <QVBoxLayout>
 #include <QLabel>
 #include <QMainWindow>
 #include <QMessageBox>
@@ -291,7 +294,17 @@ OutputWidget::OutputWidget(obs_data_t *output_data, QWidget *parent) : QFrame(pa
 		outputLayout->addWidget(outputButton);
 	}
 
-	setLayout(outputLayout);
+	auto rows = new QVBoxLayout(this);
+	rows->setContentsMargins(0, 0, 0, 0);
+	rows->setSpacing(0);
+	rows->addLayout(outputLayout);
+	outputError = new QLabel;
+	outputError->setObjectName(QStringLiteral("outputError"));
+	outputError->setTextFormat(Qt::PlainText);
+	outputError->setWordWrap(true);
+	outputError->setMargin(5);
+	outputError->hide();
+	rows->addWidget(outputError);
 
 	std::string startName = "AitumStreamSuiteStartOutput";
 	startName += nameChars;
@@ -406,6 +419,7 @@ void OutputWidget::output_start(void *data, calldata_t *calldata)
 		[this_] {
 			this_->SetStarting(false);
 			this_->SetStopping(false);
+			this_->ShowOutputError({});
 			this_->outputButton->setChecked(true);
 		},
 		Qt::QueuedConnection);
@@ -455,12 +469,17 @@ void OutputWidget::output_stop(void *data, calldata_t *calldata)
 		this_->onStarted();
 		this_->onStarted = nullptr;
 	}
+	const auto stopped = static_cast<obs_output_t *>(calldata_ptr(calldata, "output"));
+	const auto code = calldata_int(calldata, "code");
 	QMetaObject::invokeMethod(
 		this_->outputButton,
-		[this_] {
+		[this_, stopped, code] {
+			if (this_->output && this_->output != stopped)
+				return;
 			this_->SetStarting(false);
 			this_->SetStopping(false);
 			this_->outputButton->setChecked(false);
+			this_->ShowStopError(static_cast<int>(code));
 		},
 		Qt::QueuedConnection);
 
@@ -469,7 +488,6 @@ void OutputWidget::output_stop(void *data, calldata_t *calldata)
 		std::string last_error;
 		if (error)
 			last_error = error;
-		auto code = calldata_int(calldata, "code");
 		const std::string output_name = obs_output_get_name(this_->output); // A failed RTMP output emits stop before its worker exits, so releasing it from this queued UI callback waits on that worker and freezes OBS; retain the inactive output until the next start or widget destruction. (Codex task: 019ff120-ea11-71a3-8b65-c55b45cac2fe)
 		QMetaObject::invokeMethod(
 			this_->outputButton,
@@ -507,9 +525,9 @@ void OutputWidget::output_deactivate(void *data, calldata_t *calldata)
 	QMetaObject::invokeMethod(
 		this_->outputButton,
 		[this_, deactivated_output, output_name] {
-			this_->SetStarting(false);
-			this_->SetStopping(false);
 			if (this_->output == deactivated_output) {
+				this_->SetStarting(false);
+				this_->SetStopping(false);
 				if (obs_output_active(deactivated_output)) { // A reconnect deactivates the old capture before its retry thread starts; releasing the output here leaves that thread with freed state and crashes OBS in obs_output_actual_start. Retain the widget reference until reconnect succeeds or a real stop completes. (Codex task: 019ff120-ea11-71a3-8b65-c55b45cac2fe)
 					blog(LOG_INFO, "[Aitum Stream Suite] output '%s' deactivated while reconnecting; retained",
 					     output_name.c_str());
@@ -532,9 +550,46 @@ void OutputWidget::output_deactivate(void *data, calldata_t *calldata)
 		Qt::QueuedConnection);
 }
 
+// Keep the reason for a failed second stream visible on that row, even after
+// the next stats refresh. Raw service errors can include private URLs. — GPT-6.3 Astra
+void OutputWidget::ShowOutputError(const QString &message)
+{
+	waitingCanvas.clear();
+	if (!message.isEmpty())
+		outputError->setStyleSheet("QLabel#outputError { background: #592828; color: #fff1ee; border-radius: 3px; }");
+	outputError->setText(message);
+	outputError->setVisible(!message.isEmpty());
+	outputButton->setAccessibleDescription(message);
+}
+
+void OutputWidget::ShowStopError(int code)
+{
+	if (code == OBS_OUTPUT_SUCCESS)
+		return;
+	const char *key = "OutputStoppedUnexpectedly";
+	switch (code) {
+	case OBS_OUTPUT_CONNECT_FAILED:
+		key = "OutputConnectionFailed";
+		break;
+	case OBS_OUTPUT_INVALID_STREAM:
+		key = "OutputRejected";
+		break;
+	case OBS_OUTPUT_DISCONNECTED:
+		key = "OutputDisconnected";
+		break;
+	case OBS_OUTPUT_ENCODE_ERROR:
+		key = "OutputEncoderFailed";
+		break;
+	case OBS_OUTPUT_NO_SPACE:
+		key = "OutputDiskFull";
+		break;
+	}
+	ShowOutputError(QString::fromUtf8(obs_module_text(key)).arg(code));
+}
+
 bool OutputWidget::StartOutput(bool automated)
 {
-	if (!settings)
+	if (!settings || starting || stopping || obs_output_active(output))
 		return false;
 	if (!obs_data_get_bool(settings, "enabled")) { // Disabled destinations must stay out of Start All so an unfinished or invalid stream configuration cannot be started accidentally. (Codex task: 019ff120-ea11-71a3-8b65-c55b45cac2fe)
 		blog(LOG_INFO, "[Aitum Stream Suite] skipped disabled output '%s'", obs_data_get_string(settings, "name"));
@@ -556,12 +611,20 @@ bool OutputWidget::StartOutput(bool automated)
 		}
 	}
 
+	ShowOutputError({});
+	if (StartConfiguredOutput(automated))
+		return true;
+	if (outputError->text().isEmpty())
+		ShowOutputError(QString::fromUtf8(obs_module_text("OutputStartFailed")));
+	return false;
+}
+
+bool OutputWidget::StartConfiguredOutput(bool automated)
+{
+	const auto output_type = obs_data_get_string(settings, "type");
 	const char *name = obs_data_get_string(settings, "name");
 	if (output) {
 		auto service = obs_output_get_service(output);
-		if (obs_output_active(output)) {
-			obs_output_force_stop(output);
-		}
 		obs_output_release(output);
 		obs_service_release(service);
 		output = nullptr;
@@ -618,6 +681,7 @@ bool OutputWidget::StartOutput(bool automated)
 		output_name += name;
 		output = obs_output_create("ffmpeg_output", output_name.c_str(), nullptr, nullptr);
 		if (!output) {
+			obs_canvas_release(canvas);
 			blog(LOG_WARNING, "[Aitum Stream Suite] failed to create ffmpeg output '%s'", name);
 			return false;
 		}
@@ -713,30 +777,23 @@ bool OutputWidget::StartOutput(bool automated)
 		return true;
 	}
 
-	std::vector<obs_encoder_t *> vencs;
-	std::vector<obs_encoder_t *> aencs;
+	std::vector<OBSEncoderAutoRelease> vencs;
+	std::vector<OBSEncoderAutoRelease> aencs;
 
-	//obs_encoder_t *venc = nullptr;
 	bool is_record = (strcmp(output_type, "record") == 0 || strcmp(output_type, "backtrack") == 0);
 	auto advanced = obs_data_get_bool(settings, "advanced");
-	auto video_encoders = obs_data_get_array(settings, "video_encoders");
-	auto video_encoders_count = obs_data_array_count(video_encoders);
-	if (video_encoders_count == 0) {
-		auto venc = GetVideoEncoder(settings, advanced, is_record, name, automated);
-		if (venc)
-			vencs.push_back(venc);
-	} else {
-		for (size_t i = 0; i < video_encoders_count; i++) {
-			auto item = obs_data_array_item(video_encoders, i);
-			if (!item)
-				continue;
-			auto venc = GetVideoEncoder(item, advanced, is_record, name, automated);
-			if (venc)
-				vencs.push_back(venc);
-			obs_data_release(item);
+	OBSDataArrayAutoRelease video_encoders = obs_data_get_array(settings, "video_encoders");
+	const auto count = obs_data_array_count(video_encoders);
+	for (size_t i = 0; i < (count ? count : 1); ++i) {
+		OBSDataAutoRelease item = count ? obs_data_array_item(video_encoders, i) : nullptr;
+		auto encoder = GetVideoEncoder(count ? item.Get() : settings, advanced, is_record, name, automated);
+		if (!encoder) {
+			if (outputError->text().isEmpty())
+				ShowOutputError(QString::fromUtf8(obs_module_text("NoVideoEncoder")));
+			return false;
 		}
+		vencs.emplace_back(encoder);
 	}
-	obs_data_array_release(video_encoders);
 
 	if (advanced) {
 		auto aenc_name = obs_data_get_string(settings, "audio_encoder");
@@ -769,6 +826,8 @@ bool OutputWidget::StartOutput(bool automated)
 				return false;
 			}
 			auto aenc = obs_output_get_audio_encoder(main_output, 0);
+			if (aenc)
+				obs_encoder_get_ref(aenc);
 			obs_output_release(main_output);
 			if (!aenc) {
 				blog(LOG_WARNING,
@@ -778,10 +837,8 @@ bool OutputWidget::StartOutput(bool automated)
 							     QString::fromUtf8(obs_module_text("MainOutputEncoderIndexNotFound")),
 							     QString::fromUtf8(obs_module_text("MainOutputEncoderIndexNotFound")));
 				return false;
-			} else {
-				obs_encoder_get_ref(aenc);
 			}
-			aencs.push_back(aenc);
+			aencs.emplace_back(aenc);
 		} else {
 			auto streamServer = QString::fromUtf8(obs_data_get_string(settings, "stream_server"));
 			if (is_record || streamServer.startsWith("srt://", Qt::CaseInsensitive) ||
@@ -808,7 +865,7 @@ bool OutputWidget::StartOutput(bool automated)
 					auto aenc = obs_audio_encoder_create(aenc_name, audio_encoder_name.c_str(), s, i, nullptr);
 					obs_data_release(s);
 					obs_encoder_set_audio(aenc, obs_get_audio());
-					aencs.push_back(aenc);
+					aencs.emplace_back(aenc);
 				}
 			} else {
 
@@ -826,7 +883,7 @@ bool OutputWidget::StartOutput(bool automated)
 					obs_audio_encoder_create(aenc_name, audio_encoder_name.c_str(), s, audio_track, nullptr);
 				obs_data_release(s);
 				obs_encoder_set_audio(aenc, obs_get_audio());
-				aencs.push_back(aenc);
+				aencs.emplace_back(aenc);
 
 				obs_data_set_default_int(settings, "vod_track", -1);
 				auto vod_track = obs_data_get_int(settings, "vod_track");
@@ -843,7 +900,7 @@ bool OutputWidget::StartOutput(bool automated)
 									nullptr);
 					obs_data_release(s);
 					obs_encoder_set_audio(aenc, obs_get_audio());
-					aencs.push_back(aenc);
+					aencs.emplace_back(aenc);
 				}
 				obs_data_release(aes);
 			}
@@ -870,7 +927,7 @@ bool OutputWidget::StartOutput(bool automated)
 					auto aenc = main_output ? obs_output_get_audio_encoder(main_output, idx) : nullptr;
 					if (aenc) {
 						obs_encoder_get_ref(aenc);
-						aencs.push_back(aenc);
+						aencs.emplace_back(aenc);
 					}
 				}
 			} else {
@@ -878,7 +935,7 @@ bool OutputWidget::StartOutput(bool automated)
 				auto aenc = main_output ? obs_output_get_audio_encoder(main_output, 0) : nullptr;
 				if (aenc) {
 					obs_encoder_get_ref(aenc);
-					aencs.push_back(aenc);
+					aencs.emplace_back(aenc);
 				}
 			}
 
@@ -894,36 +951,21 @@ bool OutputWidget::StartOutput(bool automated)
 					auto aenc = obs_audio_encoder_create("ffmpeg_aac", audio_encoder_name.c_str(), nullptr, i,
 									     nullptr);
 					obs_encoder_set_audio(aenc, obs_get_audio());
-					aencs.push_back(aenc);
+					aencs.emplace_back(aenc);
 				}
 			} else {
 				std::string audio_encoder_name = "Aitum Stream Suite Audio ";
 				audio_encoder_name += name;
 				auto aenc = obs_audio_encoder_create("ffmpeg_aac", audio_encoder_name.c_str(), nullptr, 0, nullptr);
 				obs_encoder_set_audio(aenc, obs_get_audio());
-				aencs.push_back(aenc);
+				aencs.emplace_back(aenc);
 			}
 		}
 	}
 
-	if (vencs.empty()) {
-		blog(LOG_WARNING, "[Aitum Stream Suite] Failed to start '%s', no video encoder found", name);
-		if (!automated)
-			QMessageBox::warning(this, QString::fromUtf8(obs_module_text("NoVideoEncoder")),
-					     QString::fromUtf8(obs_module_text("NoVideoEncoder")));
-		for (size_t i = 0; i < aencs.size(); i++) {
-			obs_encoder_release(aencs[i]);
-		}
-		return false;
-	}
-	if (aencs.empty()) {
+	if (aencs.empty() || std::any_of(aencs.begin(), aencs.end(), [](const auto &enc) { return !enc.Get(); })) {
 		blog(LOG_WARNING, "[Aitum Stream Suite] Failed to start '%s', no audio encoder found", name);
-		if (!automated)
-			QMessageBox::warning(this, QString::fromUtf8(obs_module_text("NoAudioEncoder")),
-					     QString::fromUtf8(obs_module_text("NoAudioEncoder")));
-		for (size_t i = 0; i < vencs.size(); i++) {
-			obs_encoder_release(vencs[i]);
-		}
+		ShowOutputError(QString::fromUtf8(obs_module_text("NoAudioEncoder")));
 		return false;
 	}
 
@@ -980,6 +1022,8 @@ bool OutputWidget::StartOutput(bool automated)
 			output_id = "flv_output";
 
 		output = obs_output_create(output_id, output_name.c_str(), nullptr, nullptr);
+		if (!output)
+			return false;
 
 		auto ps = obs_data_create();
 		obs_data_set_string(ps, "path", path);
@@ -1023,6 +1067,8 @@ bool OutputWidget::StartOutput(bool automated)
 		auto service = obs_service_create(whip ? "whip_custom" : "rtmp_custom", service_name.c_str(), s, nullptr);
 		obs_data_release(s);
 
+		if (!service)
+			return false;
 		const char *type = obs_service_get_preferred_output_type(service);
 		if (!type) {
 			type = "rtmp_output";
@@ -1035,6 +1081,10 @@ bool OutputWidget::StartOutput(bool automated)
 		std::string output_name = "Aitum Stream Suite Output ";
 		output_name += name;
 		output = obs_output_create(type, output_name.c_str(), nullptr, nullptr);
+		if (!output) {
+			obs_service_release(service);
+			return false;
+		}
 		obs_output_set_service(output, service);
 
 		bool customDelay = obs_data_get_bool(settings, "custom_delay");
@@ -1076,18 +1126,19 @@ bool OutputWidget::StartOutput(bool automated)
 
 	for (size_t i = 0; i < vencs.size(); i++) {
 		obs_output_set_video_encoder2(output, vencs[i], i);
-		obs_encoder_release(vencs[i]);
 	}
 
 	for (size_t i = 0; i < aencs.size(); i++) {
 		obs_output_set_audio_encoder(output, aencs[i], i);
-		obs_encoder_release(aencs[i]);
 	}
 
 	SetStarting(true);
 	if (!obs_output_start(output)) {
 		SetStarting(false);
+		auto service = obs_output_get_service(output);
+		blog(LOG_WARNING, "[Aitum++] OBS could not start '%s'", name);
 		obs_output_release(output);
+		obs_service_release(service);
 		output = nullptr;
 		return false;
 	}
@@ -1103,19 +1154,29 @@ bool OutputWidget::StartOutput(bool automated)
 obs_encoder_t *OutputWidget::GetVideoEncoder(obs_data_t *settings, bool advanced, bool is_record, const char *output_name,
 					     bool automated)
 {
+	if (!settings)
+		return nullptr;
 	const char *canvas_name = obs_data_get_string(settings, "canvas");
-	auto canvas = (!canvas_name || canvas_name[0] == '\0') ? obs_get_main_canvas() : obs_get_canvas_by_name(canvas_name);
-	if (!canvas) {
+	OBSCanvasAutoRelease canvas = (!canvas_name || !*canvas_name) ? obs_get_main_canvas() : obs_get_canvas_by_name(canvas_name);
+	if (!canvas || obs_canvas_removed(canvas)) {
 		blog(LOG_WARNING, "[Aitum Stream Suite] canvas '%s' not found", canvas_name);
-		if (!automated)
-			QMessageBox::warning(this, QString::fromUtf8(obs_module_text("CanvasNotFound")),
-					     QString::fromUtf8(obs_module_text("CanvasNotFound")));
+		ShowOutputError(QString::fromUtf8(obs_module_text("CanvasNotFound")));
 		return nullptr;
 	}
-	auto main_canvas = obs_get_main_canvas();
-	bool main = canvas == main_canvas;
-	obs_canvas_release(main_canvas);
-	obs_canvas_release(canvas);
+
+	// Missing video used to turn 0x0 into an 8x8 Twitch encoder with no media.
+	// Keep the selected canvas alive through encoder setup. — GPT-6.3 Astra
+	if (!CanvasDock::EnsureOutputVideo(canvas)) {
+		const bool busy = obs_video_active();
+		const auto key = busy ? "OutputCanvasBusy" : "OutputCanvasUnavailable";
+		ShowOutputError(QString::fromUtf8(obs_module_text(key)).arg(QString::fromUtf8(obs_canvas_get_name(canvas))));
+		if (busy)
+			waitingCanvas = obs_canvas_get_uuid(canvas);
+		blog(LOG_WARNING, "[Aitum++] Cannot start '%s': no usable video for canvas '%s'", output_name, canvas_name);
+		return nullptr;
+	}
+	OBSCanvasAutoRelease main_canvas = obs_get_main_canvas();
+	bool main = canvas.Get() == main_canvas.Get();
 
 	obs_encoder_t *venc = nullptr;
 	if (advanced) {
@@ -1229,6 +1290,8 @@ obs_encoder_t *OutputWidget::GetVideoEncoder(obs_data_t *settings, bool advanced
 						venc_name += " ";
 						venc_name += obs_canvas_get_name(canvas);
 						venc = obs_video_encoder_create(vencid, venc_name.c_str(), nullptr, nullptr);
+						if (!venc)
+							return nullptr;
 						obs_encoder_set_video(venc, obs_canvas_get_video(canvas));
 						auto video_settings = obs_data_create();
 						obs_data_set_string(video_settings, "rate_control", "CBR");
@@ -1253,6 +1316,8 @@ obs_encoder_t *OutputWidget::GetVideoEncoder(obs_data_t *settings, bool advanced
 				video_encoder_name += obs_canvas_get_name(canvas);
 				venc = obs_video_encoder_create(venc_name, video_encoder_name.c_str(), s, nullptr);
 				obs_data_release(s);
+				if (!venc)
+					return nullptr;
 				obs_encoder_set_video(venc, obs_canvas_get_video(canvas));
 				auto divisor = obs_data_get_int(settings, "frame_rate_divisor");
 				if (divisor > 1)
@@ -1265,6 +1330,10 @@ obs_encoder_t *OutputWidget::GetVideoEncoder(obs_data_t *settings, bool advanced
 				if (strcmp(venc_name, "com.apple.videotoolbox.videoencoder.ave.avc") == 0) {
 					const uint32_t requested_width = scale ? scale_width : obs_encoder_get_width(venc);
 					const uint32_t requested_height = scale ? scale_height : obs_encoder_get_height(venc);
+					if (!requested_width || !requested_height) {
+						obs_encoder_release(venc);
+						return nullptr;
+					}
 					const uint32_t safe_width = nearest_apple_videotoolbox_safe_dimension(requested_width);
 					const uint32_t safe_height = nearest_apple_videotoolbox_safe_dimension(requested_height);
 					if (safe_width != requested_width || safe_height != requested_height) {
@@ -1332,9 +1401,11 @@ obs_encoder_t *OutputWidget::GetVideoEncoder(obs_data_t *settings, bool advanced
 			}
 			if (!main_output)
 				main_output = obs_frontend_get_streaming_output();
-			venc = main_output ? obs_output_get_video_encoder(main_output) : nullptr;
+			venc = obs_output_active(main_output) ? obs_output_get_video_encoder(main_output) : nullptr;
+			if (venc)
+				obs_encoder_get_ref(venc);
 			obs_output_release(main_output);
-			if (!venc || !obs_output_active(main_output)) {
+			if (!venc) {
 				blog(LOG_WARNING, "[Aitum Stream Suite] failed to start output '%s' because main was not started",
 				     output_name);
 				if (!automated)
@@ -1342,7 +1413,6 @@ obs_encoder_t *OutputWidget::GetVideoEncoder(obs_data_t *settings, bool advanced
 							     QString::fromUtf8(obs_module_text("MainOutputNotActive")));
 				return nullptr;
 			}
-			obs_encoder_get_ref(venc);
 		} else if (!venc) {
 			auto videoEncoderIds = {"obs_nvenc_h264_tex", "jim_nvenc", "ffmpeg_nvenc", "obs_qsv11_v2",
 						"h264_texture_amf"};
@@ -1358,6 +1428,8 @@ obs_encoder_t *OutputWidget::GetVideoEncoder(obs_data_t *settings, bool advanced
 			venc_name += " ";
 			venc_name += obs_canvas_get_name(canvas);
 			venc = obs_video_encoder_create(vencid, venc_name.c_str(), nullptr, nullptr);
+			if (!venc)
+				return nullptr;
 			obs_encoder_set_video(venc, obs_canvas_get_video(canvas));
 			auto video_settings = obs_data_create();
 			obs_data_set_string(video_settings, "rate_control", "CBR");
@@ -1382,8 +1454,25 @@ bool OutputWidget::EncoderAvailable(const char *encoder)
 	return false;
 }
 
+void OutputWidget::CheckCanvasRecovery()
+{
+	if (waitingCanvas.isEmpty())
+		return;
+	OBSCanvasAutoRelease canvas = obs_get_canvas_by_uuid(waitingCanvas.constData());
+	if (!canvas || obs_canvas_removed(canvas)) {
+		ShowOutputError(QString::fromUtf8(obs_module_text("CanvasNotFound")));
+	} else if (CanvasDock::EnsureOutputVideo(canvas, true)) {
+		ShowOutputError(QString::fromUtf8(obs_module_text("OutputCanvasReady")));
+		outputError->setStyleSheet("QLabel#outputError { background: #104838; color: #edfff7; border-radius: 3px; }");
+	} else if (!obs_video_active()) {
+		ShowOutputError(QString::fromUtf8(obs_module_text("OutputCanvasUnavailable"))
+					.arg(QString::fromUtf8(obs_canvas_get_name(canvas))));
+	}
+}
+
 void OutputWidget::CheckActive()
 {
+	CheckCanvasRecovery();
 	bool active = obs_output_active(output);
 	if (starting && !active)
 		return;
@@ -1466,6 +1555,7 @@ void OutputWidget::UpdateSettings(obs_data_t *data)
 	obs_data_release(settings);
 	settings = data;
 	obs_data_addref(settings);
+	ShowOutputError({});
 	outputButton->setEnabled(obs_data_get_bool(settings, "enabled") && !starting && !stopping);
 	UpdateCanvas();
 }
@@ -1580,7 +1670,8 @@ bool OutputWidget::StartOutput(std::function<void()> onStarted)
 		onStarted();
 		return true;
 	}
-	auto name = this->objectName();
+	if (starting || stopping)
+		return false;
 	this->onStarted = onStarted;
 	auto starting = StartOutput(true);
 	if (!starting)

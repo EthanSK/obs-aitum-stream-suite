@@ -17,6 +17,9 @@ private:
 	QPushButton *outputButton = nullptr;
 	QPushButton *extraButton = nullptr;
 	QLabel *canvasLabel = nullptr;
+	QLabel *outputError = nullptr;
+	QByteArray waitingCanvas;
+	void CheckCanvasRecovery();
 	obs_output_t *output = nullptr;
 
 	std::function<void()> onStarted = nullptr;
@@ -36,6 +39,9 @@ private:
 	obs_hotkey_id chapterHotkey = OBS_INVALID_HOTKEY_ID;
 
 	bool StartOutput(bool automated = false);
+	bool StartConfiguredOutput(bool automated);
+	void ShowOutputError(const QString &message);
+	void ShowStopError(int code);
 	void SetStarting(bool value);
 	void SetStopping(bool value);
 	void UpdateCanvas();
