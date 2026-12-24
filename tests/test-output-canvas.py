@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Check Aitum++ canvas recovery against libobs, offscreen and without network outputs."""
+"""Run test-output-canvas.py with the OBS, framework, dependency and Qt paths
+to check canvas recovery offscreen without network outputs. — GPT-6.3 Astra
+"""
 import argparse
 import configparser
 import json
@@ -149,7 +151,10 @@ int main(int argc, char **argv) {
         auto mainVideo = obs_get_video();
         obs_add_raw_video_callback(nullptr, frame, nullptr);
         assert(obs_video_active());
-        assert(!obs_canvas_reset_video(c, &video));
+        // On OBS 33 the old setup call initialized the idle canvas, invalidating the missing-video test. Found and fixed by GPT-6.3 Astra.
+        if (obs_get_version() < MAKE_SEMANTIC_VERSION(33, 0, 0))
+            assert(!obs_canvas_reset_video(c, &video));
+        assert(!obs_canvas_get_video(c));
         assert(!dock.EnsureVideo() && dock.videoPending);
         OutputWidget row;
         row.resize(280, 120);

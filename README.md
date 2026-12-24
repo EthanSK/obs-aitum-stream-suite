@@ -43,11 +43,12 @@ website demonstrates the layout; it does not call recovery commands on your Mac.
 ## Build on macOS
 
 **Source distribution:** this fork has no public installer or binary release.
-Ethan uses a local Apple-silicon build with OBS++ 32.2.2. Upstream Aitum downloads
+Ethan uses a local Apple-silicon build with OBS++ 33.0.3. Upstream Aitum downloads
 do not include this fork's changes.
 The fork does not show upstream Aitum version prompts; install updates from this
-repository instead. Its metadata feed still supplies partner blocks, extensions,
-and overlay availability.
+repository instead. Only overlay availability is read from Aitum’s metadata.
+The fork ignores partner banners and storefronts. Profiles saved on the old
+Extensions tab reopen on Live. Custom layouts and browser docks still work.
 
 Use full Xcode, Git and CMake 3.28+ on macOS. The preset downloads and builds the
 OBS development libraries and fetches Qt/other dependencies pinned in

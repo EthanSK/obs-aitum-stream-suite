@@ -16,7 +16,6 @@
 #include "utils/file-download.h"
 #include "utils/icon.hpp"
 #include "utils/obs-websocket-api.h"
-#include "utils/widgets/pixmap-label.hpp"
 #include "version.h"
 #include <obs-frontend-api.h>
 #include <obs-module.h>
@@ -37,7 +36,6 @@
 #include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
-#include <random>
 #include <util/dstr.h>
 
 OBS_DECLARE_MODULE()
@@ -50,7 +48,6 @@ QTabBar *modesTabBar = nullptr;
 QToolBar *toolbar = nullptr;
 QString modesTab;
 
-QList<QAction *> partnerBlockActions;
 QAction *studioModeAction = nullptr;
 
 OBSBasicSettings *configDialog = nullptr;
@@ -73,7 +70,6 @@ extern std::list<CanvasCloneDock *> canvas_clone_docks;
 extern obs_websocket_vendor vendor;
 
 std::list<QFrame *> empty_docks;
-std::vector<std::tuple<std::string, std::string, std::string>> extensions = {};
 
 extern QWidget *aitumSettingsWidget;
 
@@ -323,105 +319,15 @@ bool plugin_metadata_downloaded(void *param, struct file_download_data *file)
 		return true;
 	}
 
-	obs_data_array_t *blocks = obs_data_get_array(data_obj, "partnerBlocks");
-	if (obs_data_array_count(blocks) > 0) {
-		time_t current_time = time(nullptr);
-		auto partnerBlockTime = (time_t)config_get_int(obs_frontend_get_user_config(), "Aitum", "partner_block");
-		if (current_time < partnerBlockTime || current_time - partnerBlockTime > 1209600) {
-			obs_data_array_addref(blocks);
-			QMetaObject::invokeMethod(
-				toolbar,
-				[blocks] {
-					auto before = studioModeAction;
-					size_t count = obs_data_array_count(blocks);
-					for (size_t i = 0; i < count; i++) {
-						obs_data_t *block = obs_data_array_item(blocks, i);
-						auto block_type = obs_data_get_string(block, "type");
-						if (strcmp(block_type, "LINK") == 0) {
-							auto button = new QPushButton(
-								QString::fromUtf8(obs_data_get_string(block, "label")));
-							button->setStyleSheet(QString::fromUtf8(obs_data_get_string(block, "qss")));
-							auto url = QString::fromUtf8(obs_data_get_string(block, "data"));
-							button->connect(button, &QPushButton::clicked,
-									[url] { QDesktopServices::openUrl(QUrl(url)); });
-							partnerBlockActions.append(toolbar->insertWidget(before, button));
-						} else if (strcmp(block_type, "IMAGE") == 0) {
-							auto image_data = QString::fromUtf8(obs_data_get_string(block, "data"));
-							if (image_data.startsWith("data:image/")) {
-								auto pos = image_data.indexOf(";");
-								auto format = image_data.mid(11, pos - 11);
-								QImage image;
-								if (image.loadFromData(
-									    QByteArray::fromBase64(
-										    image_data.mid(pos + 7).toUtf8().constData()),
-									    format.toUtf8().constData())) {
-									auto label = new AspectRatioPixmapLabel;
-									label->setPixmap(QPixmap::fromImage(image));
-									label->setAlignment(Qt::AlignCenter);
-									label->setStyleSheet(QString::fromUtf8(
-										obs_data_get_string(block, "qss")));
-									partnerBlockActions.append(
-										toolbar->insertWidget(before, label));
-								}
-							}
-						} else if (strcmp(block_type, "LABEL") == 0) {
-							auto label =
-								new QLabel(QString::fromUtf8(obs_data_get_string(block, "label")));
-							label->setOpenExternalLinks(true);
-							label->setStyleSheet(QString::fromUtf8(obs_data_get_string(block, "qss")));
-							partnerBlockActions.append(toolbar->insertWidget(before, label));
-						}
-						obs_data_release(block);
-					}
-					auto close = new QAction("x");
-					close->setToolTip(QString::fromUtf8(obs_module_text("ClosePartnerBlock")));
-					close->connect(close, &QAction::triggered, [] {
-						for (auto &a : partnerBlockActions) {
-							toolbar->removeAction(a);
-						}
-						partnerBlockActions.clear();
-						config_set_int(obs_frontend_get_user_config(), "Aitum", "partner_block",
-							       (int64_t)time(nullptr));
-					});
-					toolbar->insertAction(before, close);
-					partnerBlockActions.append(close);
-					QWidget *spacer = new QWidget();
-					spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-					partnerBlockActions.append(toolbar->insertWidget(before, spacer));
-					obs_data_array_release(blocks);
-				},
-				Qt::BlockingQueuedConnection);
-		}
-	}
-	obs_data_array_release(blocks);
-	obs_data_array_t *ea = obs_data_get_array(data_obj, "extensions");
-	size_t ec = obs_data_array_count(ea);
-	if (ec > 0) {
-		extensions.clear();
-		for (size_t i = 0; i < ec; i++) {
-			obs_data_t *extension = obs_data_array_item(ea, i);
-			extensions.push_back({obs_data_get_string(extension, "name"), obs_data_get_string(extension, "title"),
-					      obs_data_get_string(extension, "url")});
-			obs_data_release(extension);
-		}
-		for (int i = 0; i < modesTabBar->count(); ++i) {
-			if (modesTabBar->tabData(i) == QString::fromUtf8("Extensions")) {
-				modesTabBar->setTabVisible(i, true);
-				break;
-			}
-		}
-	}
-	obs_data_array_release(ea);
-
+	// Read only overlay availability. Never build partner buttons or open storefronts from this feed. — GPT-6.3 Astra
 	if (obs_data_get_bool(data_obj, "show_overlays")) {
-		for (int i = 0; i < modesTabBar->count(); ++i) {
-			if (modesTabBar->tabData(i) == QString::fromUtf8("Overlays")) {
-				modesTabBar->setTabVisible(i, true);
-
-				break;
-			}
-		}
 		QMetaObject::invokeMethod(toolbar, [] {
+			for (int i = 0; i < modesTabBar->count(); ++i) {
+				if (modesTabBar->tabData(i) == QString::fromUtf8("Overlays")) {
+					modesTabBar->setTabVisible(i, true);
+					break;
+				}
+			}
 			auto main_window = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 			obs_frontend_add_dock_by_id("AitumStreamSuiteOverlays", obs_module_text("AitumStreamSuiteOverlays"),
 						    new BrowserDock("overlays", "https://chat.aitumsuite.tv/overlays",
@@ -835,75 +741,10 @@ void reset_overlays_dock_state()
 		Qt::QueuedConnection);
 }
 
-void reset_extensions_dock_state()
-{
-	auto main_window = static_cast<QMainWindow *>(obs_frontend_get_main_window());
-	auto docks = main_window->findChildren<QDockWidget *>();
-	for (auto &d : docks) {
-		bool found = false;
-		for (auto &e : extensions) {
-			if (d->objectName() == QString::fromStdString(std::get<0>(e).c_str())) {
-				found = true;
-				break;
-			}
-		}
-		if (!found) {
-			d->setVisible(false);
-		}
-	}
-	std::shuffle(extensions.begin(), extensions.end(), std::default_random_engine());
-	bool resize = false;
-	QList<QDockWidget *> extension_docks;
-	QList<int> extension_dock_sizes;
-	for (auto &e : extensions) {
-		auto name = QString::fromStdString(std::get<0>(e));
-		auto title = QString::fromStdString(std::get<1>(e));
-		auto d = main_window->findChild<QDockWidget *>(name);
-		if (!d) {
-			d = new QDockWidget(title, main_window);
-			d->setObjectName(name);
-			auto bd = new BrowserDock(std::get<0>(e).c_str(), std::get<2>(e).c_str(), d);
-			d->setWidget(bd);
-			//obs_frontend_add_dock_by_id(std::get<0>(e).c_str(), std::get<1>(e).c_str(), bd);
-			obs_frontend_add_custom_qdock(std::get<0>(e).c_str(), d);
-			//d = main_window->findChild<QDockWidget *>(name);
-			d->setFeatures(QDockWidget::DockWidgetFloatable | QDockWidget::DockWidgetMovable);
-		}
-		d->setVisible(true);
-		d->setFloating(false);
-		if (main_window->dockWidgetArea(d) != Qt::TopDockWidgetArea) {
-			main_window->addDockWidget(Qt::TopDockWidgetArea, d);
-			resize = true;
-		}
-		extension_docks.append(d);
-		extension_dock_sizes.append(1);
-	}
-	if (extension_docks.isEmpty()) {
-		return;
-	}
-	if (resize) {
-		main_window->resizeDocks(extension_docks, extension_dock_sizes, Qt::Horizontal);
-	}
-	QMetaObject::invokeMethod(
-		main_window,
-		[main_window, extension_docks] {
-			auto cw = main_window->centralWidget();
-			if (cw && cw->height() > 10 && cw->width() > 10) {
-				QList<int> extension_dock_sizes;
-				for (auto i = 0; i < extension_docks.count(); ++i) {
-					extension_dock_sizes.append(main_window->height());
-				}
-				main_window->resizeDocks(extension_docks, extension_dock_sizes, Qt::Vertical);
-			}
-		},
-		Qt::QueuedConnection);
-}
-
 std::vector<std::tuple<std::string, void (*)(void), QString, bool>> fixed_tabs = {
 	{"Live", reset_live_dock_state, QString::fromUtf8("📡"), false},
 	{"Build", reset_build_dock_state, QString::fromUtf8("🔨"), false},
-	{"Overlays", reset_overlays_dock_state, QString::fromUtf8("✨"), true},
-	{"Extensions", reset_extensions_dock_state, QString::fromUtf8("🔌"), true}};
+	{"Overlays", reset_overlays_dock_state, QString::fromUtf8("✨"), true}};
 //,{"Design", reset_design_dock_state, QString::fromUtf8("🎨"), false}};
 
 static bool scene_collection_changing = false;
@@ -1572,6 +1413,32 @@ void save_current_profile_config(bool save_docks)
 	dstr_free(&path);
 }
 
+// Restore old storefronts as Live across profiles. Real custom layouts with the same name win. — GPT-6.3 Astra
+static int saved_dock_mode_index(obs_data_item_t *item)
+{
+	const bool named = obs_data_item_gettype(item) == OBS_DATA_STRING;
+	if (!named) {
+		constexpr int former_extensions_index = 3;
+		const auto index = obs_data_item_get_int(item);
+		if (index != former_extensions_index) {
+			return index >= 0 && index < modesTabBar->count() ? static_cast<int>(index) : -1;
+		}
+	}
+
+	const auto name = named ? QString::fromUtf8(obs_data_item_get_string(item)) : QString();
+	int live = -1;
+	for (int i = 0; i < modesTabBar->count(); ++i) {
+		auto id = modesTabBar->tabData(i).toString();
+		if (id == QStringLiteral("Live")) {
+			live = i;
+		}
+		if (named && ((!id.isEmpty() && id == name) || modesTabBar->tabText(i) == name)) {
+			return i;
+		}
+	}
+	return (!named || name == QStringLiteral("Extensions")) ? live : -1;
+}
+
 void load_current_profile_config()
 {
 	obs_data_release(current_profile_config);
@@ -1757,30 +1624,10 @@ void load_current_profile_config()
 	obs_data_array_release(dock_modes);
 
 	auto dsm = obs_data_item_byname(current_profile_config, "dock_state_mode");
-	if (obs_data_item_gettype(dsm) == OBS_DATA_STRING) {
-		auto mode = QString::fromUtf8(obs_data_item_get_string(dsm));
-		for (int i = 0; i < modesTabBar->count(); i++) {
-			auto d = modesTabBar->tabData(i);
-			if (!d.isNull() && d.isValid() && d.toString() == mode) {
-				if (modesTabBar->currentIndex() != i) {
-					modesTab = "";
-					modesTabBar->setCurrentIndex(i);
-				}
-				break;
-			} else if (modesTabBar->tabText(i) == mode) {
-				if (modesTabBar->currentIndex() != i) {
-					modesTab = "";
-					modesTabBar->setCurrentIndex(i);
-				}
-				break;
-			}
-		}
-	} else {
-		auto index = obs_data_item_get_int(dsm);
-		if (modesTabBar->currentIndex() != index) {
-			modesTab = "";
-			modesTabBar->setCurrentIndex(index);
-		}
+	const auto saved_index = saved_dock_mode_index(dsm);
+	if (saved_index >= 0 && saved_index < modesTabBar->count() && modesTabBar->currentIndex() != saved_index) {
+		modesTab = "";
+		modesTabBar->setCurrentIndex(saved_index);
 	}
 	obs_data_item_release(&dsm);
 	load_canvas(first_create);
@@ -1993,17 +1840,6 @@ static void frontend_event(enum obs_frontend_event event, void *private_data)
 					OBS_TASK_UI,
 					[](void *) {
 						unload_browser_panels();
-						const auto main_window = static_cast<QMainWindow *>(obs_frontend_get_main_window());
-						for (auto &e : extensions) {
-							auto d = main_window ? main_window->findChild<QDockWidget *>(
-										       QString::fromStdString(std::get<0>(e)))
-									     : nullptr;
-							obs_frontend_remove_dock(std::get<0>(e).c_str());
-							if (d) {
-								main_window->removeDockWidget(d);
-								d->deleteLater();
-							}
-						}
 						DestroyPanelCookieManager();
 						if (cef) {
 							delete cef;
@@ -2664,7 +2500,6 @@ bool obs_module_load(void)
 		url += pguid;
 	}
 
-	// Keep partner blocks, extensions, and overlays, but do not offer upstream Aitum binaries for this fork.
 	plugin_metadata_download_info = download_info_create_single(
 		"[Aitum Stream Suite]", "OBS", url.c_str(), plugin_metadata_downloaded, nullptr);
 	return true;

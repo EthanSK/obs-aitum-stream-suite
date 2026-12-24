@@ -52,8 +52,9 @@ to the configure command. Check the linked Qt frameworks with `otool -L`.
 ## Recover an extra canvas when a profile loads during output shutdown
 
 A saved canvas can exist without video. A profile and scene collection change
-can finish before the previous recording stops, and libobs refuses a canvas
-reset while video is active. The encoder then sees 0 × 0. Rounding that up
+can finish before the previous recording stops. OBS 32 refuses a canvas
+reset while video is active. OBS 33 permits it on an idle secondary canvas,
+but Aitum++ still defers initialization while the main video is active. The encoder then sees 0 × 0. Rounding that up
 to 8 × 8 never supplies the missing video.
 
 Check the actual canvas and its dimensions when loading or updating the
@@ -74,3 +75,29 @@ python3 tests/test-output-canvas.py --obs-source "$OBS_SOURCE" \
 It starts a private libobs context, uses a raw video callback to hold the
 main video active, and checks real canvas dimensions and encoder binding.
 Qt runs offscreen. The encoder is a stand-in and no service is contacted.
+
+## Keep remote storefronts out of the workspace
+
+Upstream exposed Extensions when the metadata response contained partners.
+Its reset handler added custom browser docks without close buttons. Loading
+an older Live layout left those new docks visible. The separate toolbar
+dismissal expired after 14 days. Keep only the overlay availability flag
+when updating from upstream. Ignore partner data before creating any widgets.
+The two overlay URLs are local constants.
+
+Run the workspace regression with the same paths as the canvas test.
+
+```sh
+python3 tests/test-workspace-promotions.py --obs-source "$OBS_SOURCE" \
+  --frameworks "$OBS_APP/Contents/Frameworks" --obs-deps "$OBS_DEPS" \
+  --qt-prefix "$QT_PREFIX"
+```
+
+The test uses Qt offscreen, libobs settings and synthetic feeds. Browser
+creation is recorded in memory without visiting any web pages. Check both
+a saved Extensions selection and a custom layout with the same name.
+
+After an Xcode SDK change, a cached CMake compiler search path can cause
+missing libc++ headers such as `fenv.h`. Reconfigure with `cmake --fresh`,
+the current `xcrun --sdk macosx --show-sdk-path` as `CMAKE_OSX_SYSROOT`,
+the matching SDK include path for curl and the intended Qt prefix.
